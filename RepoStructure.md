@@ -27,6 +27,9 @@ SOCIO/
   .gitmodules            # submodule mapping and URLs
   .gitignore             # parent-level ignores only
   RepoStructure.md       # this file
+  sync-submodules.ps1    # local pointer bump to each child's main
+  .github/workflows/
+    sync-submodules.yml  # automatic pointer bump on GitHub
   socioapp/              # submodule -> sociomobilev2
   sociogated/            # submodule -> universitygatedv2
   socioweb/              # submodule -> socio2026v2
@@ -60,6 +63,68 @@ this repo has to record the new commit. `sync-submodules.ps1` does that:
 .\sync-submodules.ps1          # pull main in every submodule, commit the new pointers
 .\sync-submodules.ps1 -Push    # same, then push SOCIO
 ```
+
+---
+
+## Automatic submodule sync (GitHub Actions)
+
+`.github/workflows/sync-submodules.yml` does the same job on GitHub, so SOCIO
+follows each child repo's `main` without anyone running the script.
+
+It runs:
+
+- every hour (schedule),
+- by hand from the **Actions** tab (**Sync submodules → Run workflow**),
+- when a child repo sends a `repository_dispatch` of type `submodule-updated`
+  (see below), so pointers update within a minute of a push.
+
+Each run checks out SOCIO's `main` with submodules, runs
+`git submodule update --remote`, and if any pointer moved, commits as
+`github-actions[bot]` with one line per submodule
+(`socioweb -> a1b2c3d fix approval queue`) and pushes to `main`.
+When nothing moved, it exits without a commit.
+
+The workflow file must be on SOCIO's default branch (`main`) for the schedule
+and `repository_dispatch` triggers to fire.
+
+### Secrets
+
+| Where | Secret | Needed when | What it needs |
+|---|---|---|---|
+| SOCIO | `SUBMODULE_SYNC_TOKEN` | any child repo is **private** | Fine-grained PAT: *Contents: read* on sociomobilev2, universitygatedv2, socio2026v2; *Contents: read and write* on SOCIO |
+| each child repo | `SOCIO_DISPATCH_TOKEN` | you want instant sync on push | Fine-grained PAT on SOCIO: *Contents: read and write* (required to send `repository_dispatch`) |
+
+Without `SUBMODULE_SYNC_TOKEN`, the workflow uses the built-in `GITHUB_TOKEN`
+(`contents: write` on SOCIO), which can read only public child repos.
+If branch protection on SOCIO's `main` blocks direct pushes, allow the token's
+owner (or GitHub Actions) to bypass it, or the push step fails.
+
+### Ping SOCIO from a child repo (optional)
+
+Add this file to each child repo as `.github/workflows/notify-socio.yml`, and
+add the `SOCIO_DISPATCH_TOKEN` secret to that repo:
+
+```yaml
+name: Notify SOCIO
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send repository_dispatch to SOCIO
+        env:
+          GH_TOKEN: ${{ secrets.SOCIO_DISPATCH_TOKEN }}
+        run: |
+          gh api repos/thesachinyyadav/socio/dispatches \
+            -f event_type=submodule-updated \
+            -f "client_payload[repository]=${{ github.repository }}"
+```
+
+Without it, changes still reach SOCIO at the next hourly run.
 
 ---
 

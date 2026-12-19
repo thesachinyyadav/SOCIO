@@ -1,0 +1,83 @@
+# Keeps the submodule pointers in SOCIO on the latest commit of each child
+# repo's `main` branch (the branch set in .gitmodules).
+#
+# Runs hourly, on demand, and when a child repo sends a `submodule-updated`
+# repository_dispatch (see RepoStructure.md, "Automatic submodule sync").
+#
+# If any child repo is private, add a repository secret SUBMODULE_SYNC_TOKEN
+# (a PAT with read access to the child repos and write access to SOCIO).
+# Without it the workflow falls back to GITHUB_TOKEN, which can only read
+# public child repos.
+
+name: Sync submodules
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *" # hourly, off the top of the hour
+  repository_dispatch:
+    types: [submodule-updated]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-submodules
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out SOCIO with submodules
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          submodules: true
+          fetch-depth: 0 # full history so the push retry can rebase
+          token: ${{ secrets.SUBMODULE_SYNC_TOKEN || github.token }}
+
+      - name: Move submodules to their tracked branch
+        run: git submodule update --init --remote
+
+      - name: Commit and push changed pointers
+        env:
+          DISPATCH_SOURCE: ${{ github.event.client_payload.repository }}
+        run: |
+          set -euo pipefail
+
+          if git diff --quiet; then
+            echo "All submodules already match their main branch."
+            exit 0
+          fi
+
+          summary=""
+          for path in $(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}'); do
+            if ! git diff --quiet -- "$path"; then
+              line="$path -> $(git -C "$path" log -1 --format='%h %s')"
+              summary+="$line"$'\n'
+              echo "$line"
+              git add -- "$path"
+            fi
+          done
+
+          body="$summary"
+          if [ -n "${DISPATCH_SOURCE:-}" ]; then
+            body+=$'\n'"Triggered by a push to $DISPATCH_SOURCE."
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: sync submodules to latest main" -m "$body"
+
+          # main may have moved while this ran; rebase onto it and retry.
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt); rebasing onto origin/main."
+            git fetch origin main
+            git rebase origin/main
+          done
+          echo "Could not push after 3 attempts." >&2
+          exit 1
