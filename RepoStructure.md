@@ -50,6 +50,19 @@ git submodule update --init --recursive
 
 ---
 
+## Submodules follow `main`
+
+Each submodule has `branch = main` in `.gitmodules`. Git still saves one exact
+commit per submodule in this repo, so after a submodule's `main` moves forward,
+this repo has to record the new commit. `sync-submodules.ps1` does that:
+
+```powershell
+.\sync-submodules.ps1          # pull main in every submodule, commit the new pointers
+.\sync-submodules.ps1 -Push    # same, then push SOCIO
+```
+
+---
+
 ## How updates flow (important)
 
 When you change code in a child repo (example: `sociogated`), do this:
